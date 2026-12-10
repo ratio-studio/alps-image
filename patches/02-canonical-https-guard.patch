@@ -1,0 +1,90 @@
+diff --git a/middleware.go b/middleware.go
+index 4567825..cf83e00 100644
+--- a/middleware.go
++++ b/middleware.go
+@@ -416,6 +416,9 @@ func setSecurityHeaders(h http.Header) {
+ // ServeHTTP implements http.Handler.
+ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+ 	setSecurityHeaders(w.Header())
++	if r.guardCanonicalHTTPS(w, req) {
++		return
++	}
+ 	if r.build != "" {
+ 		// A tab left open for days finds out here that the frontend it is
+ 		// running is no longer the one being served. It rides on calls the
+diff --git a/ratio_https_guard.go b/ratio_https_guard.go
+new file mode 100644
+index 0000000..c3d816f
+--- /dev/null
++++ b/ratio_https_guard.go
+@@ -0,0 +1,70 @@
++package alps
++
++import (
++	"net"
++	"net/http"
++	"os"
++	"strings"
++)
++
++// canonicalHost is the one public host name this deployment answers on, from
++// ALPS_CANONICAL_HOST. Empty means no guard, as upstream.
++var canonicalHost = strings.ToLower(strings.TrimSpace(os.Getenv("ALPS_CANONICAL_HOST")))
++
++// guardCanonicalHTTPS answers requests that did not reach the canonical host
++// over HTTPS, so the sign-in page is never served over plain HTTP or under
++// another name. Plain HTTP to the canonical host is redirected to HTTPS;
++// anything else gets 421. Requests from the loopback address (the container's
++// own health check) pass. It reports whether the request was answered.
++func (r *Router) guardCanonicalHTTPS(w http.ResponseWriter, req *http.Request) bool {
++	if canonicalHost == "" {
++		return false
++	}
++	remote, _, err := net.SplitHostPort(req.RemoteAddr)
++	if err != nil {
++		remote = req.RemoteAddr
++	}
++	remoteIP := net.ParseIP(remote)
++	if remoteIP != nil && remoteIP.IsLoopback() {
++		return false
++	}
++
++	scheme := "http"
++	if req.TLS != nil {
++		scheme = "https"
++	}
++	host := req.Host
++	trusted := false
++	if remoteIP != nil && r.server != nil && r.server.Options != nil {
++		for _, cidr := range r.server.Options.TrustedProxies {
++			if cidr.Contains(remoteIP) {
++				trusted = true
++				break
++			}
++		}
++	}
++	if trusted {
++		if proto := firstForwardedValue(req.Header.Get("X-Forwarded-Proto")); proto != "" {
++			scheme = strings.ToLower(proto)
++		}
++		if fwdHost := firstForwardedValue(req.Header.Get("X-Forwarded-Host")); fwdHost != "" {
++			host = fwdHost
++		}
++	}
++	if h, _, err := net.SplitHostPort(host); err == nil {
++		host = h
++	}
++	host = strings.ToLower(strings.TrimSuffix(host, "."))
++
++	if host == canonicalHost && scheme == "https" {
++		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
++		return false
++	}
++	w.Header().Set("Cache-Control", "no-store")
++	if host == canonicalHost && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
++		http.Redirect(w, req, "https://"+canonicalHost+req.URL.RequestURI(), http.StatusPermanentRedirect)
++		return true
++	}
++	http.Error(w, "This address does not serve webmail. Use https://"+canonicalHost+"/", http.StatusMisdirectedRequest)
++	return true
++}

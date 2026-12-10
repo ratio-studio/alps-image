@@ -2,8 +2,10 @@
 
 A small container image of [Alps](https://github.com/migadu/alps) webmail, pinned to release v1.2.1 and locked to Migadu (IMAP, SMTP, CalDAV and CardDAV). Users cannot pick another mail server.
 
-- Image: `ghcr.io/ratio-studio/alps:v1.2.1-ratio.1` (no `latest` tag).
-- Built from the upstream tag, checked against commit `54e7456`, plus `patches/` (shows Migadu's default calendar as "Calendar").
+- Image: `ghcr.io/ratio-studio/alps:v1.2.1-ratio.2` (no `latest` tag).
+- Built from the upstream tag, checked against commit `54e7456`, plus two small patches in `patches/`:
+  - `01` shows Migadu's default calendar as "Calendar" (display only).
+  - `02` answers only `https://$ALPS_PUBLIC_HOST`: plain HTTP to that host is redirected, any other host or scheme gets 421, so the sign-in page is never served over HTTP or under another name.
 - Runs as a non-root user on port 1323, behind a TLS proxy. The config is written to `/tmp` at start, so the root filesystem can be read-only.
 
 ## Environment

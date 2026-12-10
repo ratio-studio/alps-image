@@ -28,5 +28,7 @@ sed -e "s|@@PUBLIC_HOST@@|$host|g" \
     -e "s|@@LOGIN_KEY@@|$key|g" \
     /etc/alps/config.toml.tmpl > /tmp/alps/config.toml
 unset ALPS_LOGIN_KEY key
+# Read by patches/02: answer only https://$host, redirect or refuse the rest.
+export ALPS_CANONICAL_HOST="$host"
 
 exec /usr/local/bin/alps -config /tmp/alps/config.toml

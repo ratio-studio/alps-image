@@ -14,7 +14,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/alps
-  IMAGE_VERSION: v1.2.1-ratio.1
+  IMAGE_VERSION: v1.2.1-ratio.2
 
 jobs:
   build:

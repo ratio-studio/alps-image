@@ -5,7 +5,7 @@ FROM golang:1.26-alpine AS build
 ARG ALPS_REPO=https://github.com/migadu/alps.git
 ARG ALPS_VERSION=v1.2.1
 ARG ALPS_COMMIT=54e74566258e56ce253ebf3168a3b40b2203691f
-ARG IMAGE_VERSION=v1.2.1-ratio.1
+ARG IMAGE_VERSION=v1.2.1-ratio.2
 RUN apk add --no-cache git
 WORKDIR /src
 # Clone the release tag and refuse to build if it does not point at the
