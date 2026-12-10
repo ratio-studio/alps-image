@@ -1,0 +1,60 @@
+# Alps config for this image. The entrypoint fills in the @@...@@ values from
+# the environment at start and writes the result to /tmp/alps/config.toml.
+# Mail, calendar and contacts are fixed to Migadu: users cannot choose a
+# server, so this page cannot be used to sign in to any other mail service.
+
+[server]
+addr = ":1323"
+debug = false
+# Traefik and Cloudflare sit in front: trust their forwarded headers only.
+trusted_proxies = [@@TRUSTED_PROXIES@@]
+trusted_origins = ["https://@@PUBLIC_HOST@@"]
+login_key = "@@LOGIN_KEY@@"
+# Personal CalDAV/CardDAV servers stay HTTPS-only and public-address-only.
+dav_allow_private_servers = false
+temp_dir = "/tmp/alps/tmp"
+push_new_mail = true
+
+[server.rate_limit]
+enabled = true
+
+[logging]
+output = "stderr"
+format = "console"
+level = "info"
+
+[webauthn]
+rpid = "@@PUBLIC_HOST@@"
+display_name = "Webmail"
+origins = ["https://@@PUBLIC_HOST@@"]
+
+[provider]
+type = "imap"
+
+[provider.imap]
+server = "imaps://imap.migadu.com:993"
+
+[smtp]
+server = "smtps://smtp.migadu.com:465"
+
+# Allow-list: only base, caldav and carddav load.
+[plugin.base]
+enabled = true
+
+[plugin.caldav]
+enabled = true
+server = "https://cdav.migadu.com/"
+options = { week_start = 1 }
+
+[plugin.carddav]
+enabled = true
+server = "https://cdav.migadu.com/"
+
+[plugin.managesieve]
+enabled = false
+
+[plugin.gpg]
+enabled = false
+
+[plugin.password]
+enabled = false

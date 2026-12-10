@@ -1,0 +1,47 @@
+diff --git a/plugins/caldav/calendar_storage_items.go b/plugins/caldav/calendar_storage_items.go
+index 0f05d27..355ad6d 100644
+--- a/plugins/caldav/calendar_storage_items.go
++++ b/plugins/caldav/calendar_storage_items.go
+@@ -111,7 +111,7 @@ func (p *plugin) largestCalendarItems(ctx *alps.Context) error {
+ 			if !ok || slices.ContainsFunc(result.Items, func(other calendarStorageItem) bool { return other.Path == item.Path }) {
+ 				return
+ 			}
+-			item.Calendar = calendar.Name
++			item.Calendar = friendlyCalendarName(calendar.Name)
+ 			result.Items = append(result.Items, item)
+ 			slices.SortFunc(result.Items, func(a, b calendarStorageItem) int {
+ 				if a.Bytes != b.Bytes {
+diff --git a/plugins/caldav/ratio_names.go b/plugins/caldav/ratio_names.go
+new file mode 100644
+index 0000000..26ca405
+--- /dev/null
++++ b/plugins/caldav/ratio_names.go
+@@ -0,0 +1,15 @@
++package alpscaldav
++
++import "strings"
++
++// friendlyCalendarName gives a calendar that the server names only
++// generically (Migadu calls the default one "calendar") a readable name on
++// the page. It changes the display only: the calendar on the server keeps
++// its own name, and a name a user has set is shown as it is.
++func friendlyCalendarName(name string) string {
++	switch strings.ToLower(strings.TrimSpace(name)) {
++	case "calendar", "default":
++		return "Calendar"
++	}
++	return name
++}
+diff --git a/plugins/caldav/routes.go b/plugins/caldav/routes.go
+index 7952853..30ba2b0 100644
+--- a/plugins/caldav/routes.go
++++ b/plugins/caldav/routes.go
+@@ -218,7 +218,7 @@ func calendarColor(s string) string {
+ // listedCalendar is a calendar as the pages are told of it.
+ func listedCalendar(calendar caldav.Calendar) CalendarData {
+ 	return CalendarData{
+-		Name:        calendar.Name,
++		Name:        friendlyCalendarName(calendar.Name),
+ 		Description: calendar.Description,
+ 		Path:        calendar.Path,
+ 		Color:       calendarColor(calendar.Color),

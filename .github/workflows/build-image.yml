@@ -1,0 +1,47 @@
+name: Build image
+
+# Builds and pushes ghcr.io/<owner>/alps:<IMAGE_VERSION>. The tag is fixed in
+# this file, so a new version means a reviewed change here. Never "latest".
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/alps
+  IMAGE_VERSION: v1.2.1-ratio.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Refuse to overwrite a published tag
+        run: |
+          if docker manifest inspect "${IMAGE}:${IMAGE_VERSION}" >/dev/null 2>&1; then
+            echo "${IMAGE}:${IMAGE_VERSION} already exists; bump IMAGE_VERSION for a new build." >&2
+            exit 1
+          fi
+      - name: Build and push
+        run: |
+          docker buildx build --platform linux/amd64 \
+            --build-arg IMAGE_VERSION="${IMAGE_VERSION}" \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.version="${IMAGE_VERSION}" \
+            -t "${IMAGE}:${IMAGE_VERSION}" \
+            --pull --no-cache --provenance=false --sbom=false \
+            --push .
