@@ -1,0 +1,125 @@
+diff --git a/ratelimit.go b/ratelimit.go
+index a2fc09f..d1511a6 100644
+--- a/ratelimit.go
++++ b/ratelimit.go
+@@ -537,7 +537,7 @@ func isTrustedProxyIP(ip net.IP, trustedProxies []*net.IPNet) bool {
+ // address that is not a trusted proxy — the closest client we can vouch for.
+ // Taking the leftmost entry (as before) let a client set an arbitrary IP to
+ // dodge per-IP limits or lock out a victim's IP.
+-func getClientIP(r *http.Request, trustedProxies []*net.IPNet) string {
++func getClientIPUpstream(r *http.Request, trustedProxies []*net.IPNet) string {
+ 	remoteIPStr, _, err := net.SplitHostPort(r.RemoteAddr)
+ 	if err != nil {
+ 		remoteIPStr = r.RemoteAddr
+diff --git a/ratio_cloudflare_ip.go b/ratio_cloudflare_ip.go
+new file mode 100644
+index 0000000..7e3e8db
+--- /dev/null
++++ b/ratio_cloudflare_ip.go
+@@ -0,0 +1,60 @@
++package alps
++
++// Ratio patch 03: real visitor addresses behind Cloudflare.
++//
++// Traffic arrives as visitor -> Cloudflare -> Traefik -> Alps. Traefik does
++// not trust Cloudflare, so it forwards Cloudflare's edge address, and the
++// visitor's own address only survives in Cloudflare's CF-Connecting-IP header.
++// That header is believed only when the hop that reached our own proxy (or
++// Alps directly) is inside Cloudflare's published ranges; any other peer
++// could have written it itself, so for them the direct address is used.
++
++import (
++	"net"
++	"net/http"
++	"strings"
++)
++
++// Cloudflare's published ranges, https://www.cloudflare.com/ips/ (checked 2026-12-10).
++var cloudflareRanges = parseCIDRs([]string{
++	"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
++	"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
++	"197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
++	"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
++	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
++	"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
++})
++
++func parseCIDRs(list []string) []*net.IPNet {
++	out := make([]*net.IPNet, 0, len(list))
++	for _, s := range list {
++		_, n, err := net.ParseCIDR(s)
++		if err != nil {
++			panic("ratio patch 03: bad Cloudflare range " + s)
++		}
++		out = append(out, n)
++	}
++	return out
++}
++
++func inCloudflareRanges(ip net.IP) bool {
++	for _, n := range cloudflareRanges {
++		if n.Contains(ip) {
++			return true
++		}
++	}
++	return false
++}
++
++// getClientIP returns the visitor address used for logs and rate limits.
++func getClientIP(r *http.Request, trustedProxies []*net.IPNet) string {
++	peer := getClientIPUpstream(r, trustedProxies)
++	peerIP := net.ParseIP(peer)
++	if peerIP == nil || !inCloudflareRanges(peerIP) {
++		return peer
++	}
++	if visitor := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); visitor != nil {
++		return visitor.String()
++	}
++	return peer
++}
+diff --git a/ratio_cloudflare_ip_test.go b/ratio_cloudflare_ip_test.go
+new file mode 100644
+index 0000000..3ee0061
+--- /dev/null
++++ b/ratio_cloudflare_ip_test.go
+@@ -0,0 +1,40 @@
++package alps
++
++import (
++	"net"
++	"net/http/httptest"
++	"testing"
++)
++
++func TestRatioCloudflareClientIP(t *testing.T) {
++	_, private, _ := net.ParseCIDR("172.16.0.0/12")
++	trusted := []*net.IPNet{private}
++	cases := []struct {
++		name, remote, xff, xri, cf, want string
++	}{
++		{"via Traefik from a Cloudflare edge", "172.18.0.5:4000", "104.22.136.18", "104.22.136.18", "203.0.113.7", "203.0.113.7"},
++		{"IPv6 visitor via Cloudflare", "172.18.0.5:4000", "172.68.134.163", "", "2001:db8::42", "2001:db8::42"},
++		{"direct visitor through Traefik forges the header", "172.18.0.5:4000", "198.51.100.9", "198.51.100.9", "203.0.113.7", "198.51.100.9"},
++		{"forged XFF left of a non-Cloudflare peer", "172.18.0.5:4000", "104.22.136.18, 198.51.100.9", "", "203.0.113.7", "198.51.100.9"},
++		{"Cloudflare edge without the header", "172.18.0.5:4000", "104.22.136.18", "", "", "104.22.136.18"},
++		{"Cloudflare edge with a junk header", "172.18.0.5:4000", "104.22.136.18", "", "not-an-ip", "104.22.136.18"},
++		{"untrusted direct peer, headers ignored", "198.51.100.9:5555", "104.22.136.18", "", "203.0.113.7", "198.51.100.9"},
++		{"Cloudflare edge straight to Alps", "162.158.1.2:443", "", "", "203.0.113.8", "203.0.113.8"},
++	}
++	for _, c := range cases {
++		r := httptest.NewRequest("GET", "/", nil)
++		r.RemoteAddr = c.remote
++		if c.xff != "" {
++			r.Header.Set("X-Forwarded-For", c.xff)
++		}
++		if c.xri != "" {
++			r.Header.Set("X-Real-IP", c.xri)
++		}
++		if c.cf != "" {
++			r.Header.Set("CF-Connecting-IP", c.cf)
++		}
++		if got := getClientIP(r, trusted); got != c.want {
++			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
++		}
++	}
++}

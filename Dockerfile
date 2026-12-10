@@ -5,7 +5,7 @@ FROM golang:1.26-alpine AS build
 ARG ALPS_REPO=https://github.com/migadu/alps.git
 ARG ALPS_VERSION=v1.2.1
 ARG ALPS_COMMIT=54e74566258e56ce253ebf3168a3b40b2203691f
-ARG IMAGE_VERSION=v1.2.1-ratio.2
+ARG IMAGE_VERSION=v1.2.1-ratio.3
 RUN apk add --no-cache git
 WORKDIR /src
 # Clone the release tag and refuse to build if it does not point at the
@@ -13,7 +13,7 @@ WORKDIR /src
 RUN git clone --depth 1 --branch "$ALPS_VERSION" "$ALPS_REPO" . \
  && test "$(git rev-parse HEAD)" = "$ALPS_COMMIT"
 COPY patches/ /patches/
-RUN for p in /patches/*.patch; do git apply --verbose "$p"; done
+RUN for p in /patches/*.patch; do git apply --verbose "$p"; done && go test -count=1 -run "^TestRatio" .
 RUN CGO_ENABLED=0 go build -trimpath \
       -ldflags="-s -w -X 'main.version=${IMAGE_VERSION}' -X 'main.commit=${ALPS_COMMIT}'" \
       -o /out/alps ./cmd/alps
