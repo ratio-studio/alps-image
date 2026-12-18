@@ -1,0 +1,179 @@
+diff --git a/plugins/base/ratio_sort_order.go b/plugins/base/ratio_sort_order.go
+new file mode 100644
+index 0000000..d310550
+--- /dev/null
++++ b/plugins/base/ratio_sort_order.go
+@@ -0,0 +1,40 @@
++package alpsbase
++
++import "github.com/migadu/alps"
++
++// Ratio patch 04: the message list opens newest first at every sign-in.
++//
++// Upstream saves the sort toggle in the account's settings, so one click on it
++// left the inbox oldest first for good, on every device, and the newest mail
++// sat on the last page. The saved value is ignored now: a session lists newest
++// first until the toggle is pressed in that session, and a new sign-in starts
++// newest first again.
++
++const ratioSortOrderKey = "ratio.sortOrder"
++
++// ratioSortOrder is the order a listing uses: the one picked in this session,
++// else newest first.
++func ratioSortOrder(picked interface{}, ok bool) string {
++	if s, isString := picked.(string); ok && isString && s == "asc" {
++		return "asc"
++	}
++	return "desc"
++}
++
++// ratioApplySortOrder lays the session's order over settings read from the
++// store.
++func ratioApplySortOrder(ctx *alps.Context, settings *Settings) {
++	if settings == nil || ctx == nil || ctx.Session == nil {
++		return
++	}
++	settings.SortOrder = ratioSortOrder(ctx.Session.GetData(ratioSortOrderKey))
++}
++
++// ratioRememberSortOrder keeps an order picked with the toggle for this
++// session only.
++func ratioRememberSortOrder(ctx *alps.Context, order string) {
++	if ctx == nil || ctx.Session == nil {
++		return
++	}
++	ctx.Session.SetData(ratioSortOrderKey, ratioSortOrder(order, true))
++}
+diff --git a/plugins/base/ratio_sort_order_test.go b/plugins/base/ratio_sort_order_test.go
+new file mode 100644
+index 0000000..192a188
+--- /dev/null
++++ b/plugins/base/ratio_sort_order_test.go
+@@ -0,0 +1,81 @@
++package alpsbase
++
++import (
++	"net/http"
++	"net/http/cookiejar"
++	"testing"
++)
++
++func TestRatioSortOrder(t *testing.T) {
++	cases := []struct {
++		picked interface{}
++		ok     bool
++		want   string
++	}{
++		{nil, false, "desc"},    // nothing picked this session: newest first
++		{"asc", true, "asc"},    // oldest first, picked this session
++		{"desc", true, "desc"},  // newest first, picked this session
++		{"", true, "desc"},      // empty is newest first
++		{"bogus", true, "desc"}, // anything else is newest first
++		{42, true, "desc"},      // not a string
++		{"asc", false, "desc"},  // not set
++	}
++	for _, c := range cases {
++		if got := ratioSortOrder(c.picked, c.ok); got != c.want {
++			t.Errorf("ratioSortOrder(%v, %v) = %q, want %q", c.picked, c.ok, got, c.want)
++		}
++	}
++}
++
++// The toggle orders this session's listing oldest first, and is saved in the
++// account as upstream saves it, but the next sign-in lists newest first again.
++func TestRatioNewestFirstAtEverySignIn(t *testing.T) {
++	s := newMetadataIMAPTestServer(t,
++		"From: a@remote.test\r\nDate: Mon, 01 Dec 2026 10:00:00 +0000\r\nSubject: Oldest\r\n\r\n1\r\n",
++		"From: a@remote.test\r\nDate: Tue, 02 Dec 2026 10:00:00 +0000\r\nSubject: Middle\r\n\r\n2\r\n",
++		"From: a@remote.test\r\nDate: Wed, 03 Dec 2026 10:00:00 +0000\r\nSubject: Newest\r\n\r\n3\r\n",
++	)
++	first := func(label string) string {
++		t.Helper()
++		page := s.mailbox("INBOX")
++		if len(page.Messages) != 3 {
++			t.Fatalf("%s: %d messages, want 3", label, len(page.Messages))
++		}
++		return page.Messages[0].UID
++	}
++	sortOrder := func() string {
++		t.Helper()
++		r := s.do("GET", "/settings", nil, "Accept", "application/json")
++		s.expect(r, http.StatusOK)
++		var answer struct {
++			Settings struct {
++				SortOrder string `json:"sort_order"`
++			}
++		}
++		r.json(t, &answer)
++		return answer.Settings.SortOrder
++	}
++
++	s.login()
++	if uid := first("first sign-in"); uid != "3" {
++		t.Fatalf("first sign-in lists UID %s first, want 3 (newest)", uid)
++	}
++	s.expect(s.do("PUT", "/settings", map[string]any{"sort_order": "asc"}), http.StatusOK)
++	if uid := first("after the toggle"); uid != "1" {
++		t.Fatalf("after the toggle UID %s is first, want 1 (oldest)", uid)
++	}
++	if got := sortOrder(); got != "asc" {
++		t.Fatalf("settings say %q after the toggle, want asc", got)
++	}
++
++	// A new sign-in, as from another browser: the saved "asc" is ignored.
++	jar, _ := cookiejar.New(nil)
++	s.client = &http.Client{Jar: jar}
++	s.login()
++	if uid := first("next sign-in"); uid != "3" {
++		t.Fatalf("next sign-in lists UID %s first, want 3 (newest)", uid)
++	}
++	if got := sortOrder(); got != "desc" {
++		t.Fatalf("settings say %q at the next sign-in, want desc", got)
++	}
++}
+diff --git a/plugins/base/routes.go b/plugins/base/routes.go
+index 7e2305f..3237cd4 100644
+--- a/plugins/base/routes.go
++++ b/plugins/base/routes.go
+@@ -4784,6 +4784,14 @@ func readFreshSettings(ctx *alps.Context) (*Settings, error) {
+ }
+ 
+ func settingsFrom(ctx *alps.Context, store provider.Store, get func(string, interface{}) error) (*Settings, error) {
++	settings, err := settingsFromStore(ctx, store, get)
++	if err == nil {
++		ratioApplySortOrder(ctx, settings)
++	}
++	return settings, err
++}
++
++func settingsFromStore(ctx *alps.Context, store provider.Store, get func(string, interface{}) error) (*Settings, error) {
+ 	settings, err := loadSettingsWith(get)
+ 	if !errors.Is(err, errUnreadableSettings) {
+ 		return settings, err
+@@ -4965,6 +4973,8 @@ func handleSettings(ctx *alps.Context) error {
+ 		// What a cached listing page was READ under, before this write changes
+ 		// anything: see the invalidation below.
+ 		listedAs := listingSettings(settings)
++		// The order picked with the toggle, kept for the session once saved (ratio patch 04).
++		var ratioPicked *string
+ 
+ 		if strings.HasPrefix(ctx.Request.Header.Get("Content-Type"), "application/json") {
+ 			var req struct {
+@@ -5132,6 +5142,7 @@ func handleSettings(ctx *alps.Context) error {
+ 			}
+ 			if req.SortOrder != nil {
+ 				settings.SortOrder = *req.SortOrder
++				ratioPicked = req.SortOrder
+ 			}
+ 			if req.MessageSortCriteria != nil {
+ 				settings.MessageSortCriteria = *req.MessageSortCriteria
+@@ -5202,6 +5213,9 @@ func handleSettings(ctx *alps.Context) error {
+ 		if err := ctx.Session.Store().Put(settingsKey, settings); err != nil {
+ 			return fmt.Errorf("failed to save settings: %w", err)
+ 		}
++		if ratioPicked != nil {
++			ratioRememberSortOrder(ctx, *ratioPicked)
++		}
+ 
+ 		// Only when this write changed what a listing IS.
+ 		//
