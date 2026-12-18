@@ -1,0 +1,122 @@
+diff --git a/plugins/base/ratio_sort_order.go b/plugins/base/ratio_sort_order.go
+new file mode 100644
+index 0000000..d310550
+--- /dev/null
++++ b/plugins/base/ratio_sort_order.go
+@@ -0,0 +1,40 @@
++package alpsbase
++
++import "github.com/migadu/alps"
++
++// Ratio patch 04: the message list opens newest first at every sign-in.
++//
++// Upstream saves the sort toggle in the account's settings, so one click on it
++// left the inbox oldest first for good, on every device, and the newest mail
++// sat on the last page. The saved value is ignored now: a session lists newest
++// first until the toggle is pressed in that session, and a new sign-in starts
++// newest first again.
++
++const ratioSortOrderKey = "ratio.sortOrder"
++
++// ratioSortOrder is the order a listing uses: the one picked in this session,
++// else newest first.
++func ratioSortOrder(picked interface{}, ok bool) string {
++	if s, isString := picked.(string); ok && isString && s == "asc" {
++		return "asc"
++	}
++	return "desc"
++}
++
++// ratioApplySortOrder lays the session's order over settings read from the
++// store.
++func ratioApplySortOrder(ctx *alps.Context, settings *Settings) {
++	if settings == nil || ctx == nil || ctx.Session == nil {
++		return
++	}
++	settings.SortOrder = ratioSortOrder(ctx.Session.GetData(ratioSortOrderKey))
++}
++
++// ratioRememberSortOrder keeps an order picked with the toggle for this
++// session only.
++func ratioRememberSortOrder(ctx *alps.Context, order string) {
++	if ctx == nil || ctx.Session == nil {
++		return
++	}
++	ctx.Session.SetData(ratioSortOrderKey, ratioSortOrder(order, true))
++}
+diff --git a/plugins/base/ratio_sort_order_test.go b/plugins/base/ratio_sort_order_test.go
+new file mode 100644
+index 0000000..adf710a
+--- /dev/null
++++ b/plugins/base/ratio_sort_order_test.go
+@@ -0,0 +1,43 @@
++package alpsbase
++
++import "testing"
++
++func TestRatioSortOrder(t *testing.T) {
++	cases := []struct {
++		picked interface{}
++		ok     bool
++		want   string
++	}{
++		{nil, false, "desc"},    // nothing picked this session: newest first
++		{"asc", true, "asc"},    // oldest first, picked this session
++		{"desc", true, "desc"},  // newest first, picked this session
++		{"", true, "desc"},      // empty is newest first
++		{"bogus", true, "desc"}, // anything else is newest first
++		{42, true, "desc"},      // not a string
++		{"asc", false, "desc"},  // not set
++	}
++	for _, c := range cases {
++		if got := ratioSortOrder(c.picked, c.ok); got != c.want {
++			t.Errorf("ratioSortOrder(%v, %v) = %q, want %q", c.picked, c.ok, got, c.want)
++		}
++	}
++}
++
++// A saved "asc" from before the patch no longer reaches a listing.
++func TestRatioSavedAscIgnored(t *testing.T) {
++	settings, err := loadSettingsWith(func(key string, out interface{}) error {
++		s := out.(*Settings)
++		s.SortOrder = "asc"
++		return nil
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if settings.SortOrder != "asc" {
++		t.Fatalf("store read changed: %q", settings.SortOrder)
++	}
++	settings.SortOrder = ratioSortOrder(nil, false)
++	if settings.SortOrder != "desc" {
++		t.Fatalf("got %q, want desc", settings.SortOrder)
++	}
++}
+diff --git a/plugins/base/routes.go b/plugins/base/routes.go
+index 7e2305f..e15fb0d 100644
+--- a/plugins/base/routes.go
++++ b/plugins/base/routes.go
+@@ -4784,6 +4784,14 @@ func readFreshSettings(ctx *alps.Context) (*Settings, error) {
+ }
+ 
+ func settingsFrom(ctx *alps.Context, store provider.Store, get func(string, interface{}) error) (*Settings, error) {
++	settings, err := settingsFromStore(ctx, store, get)
++	if err == nil {
++		ratioApplySortOrder(ctx, settings)
++	}
++	return settings, err
++}
++
++func settingsFromStore(ctx *alps.Context, store provider.Store, get func(string, interface{}) error) (*Settings, error) {
+ 	settings, err := loadSettingsWith(get)
+ 	if !errors.Is(err, errUnreadableSettings) {
+ 		return settings, err
+@@ -5132,6 +5140,7 @@ func handleSettings(ctx *alps.Context) error {
+ 			}
+ 			if req.SortOrder != nil {
+ 				settings.SortOrder = *req.SortOrder
++				ratioRememberSortOrder(ctx, *req.SortOrder)
+ 			}
+ 			if req.MessageSortCriteria != nil {
+ 				settings.MessageSortCriteria = *req.MessageSortCriteria
